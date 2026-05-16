@@ -1,0 +1,523 @@
+repeat task.wait() until game:IsLoaded()
+
+local oldGui = game.CoreGui:FindFirstChild("BladHubGui")
+if oldGui then oldGui:Destroy() end
+
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local StatsService = game:GetService("Stats")
+
+local remote, f_raw = nil, nil
+local c = {nil,nil,nil,nil,nil,nil,nil}
+local AutoParry, ShowPeak, ManualSpam, TriggerBot = false, false, false, false
+local peakVel = 0
+local spamActive = false
+local triggerSpamActive = false
+local lastSpamTime = 0
+local lastTrigSpamTime = 0
+local spamInterval = 1/875
+local remoteHooked = false
+local billboardLabels = {}
+local parried_balls = {}
+
+local keyAutoParry  = Enum.KeyCode.T
+local keyShowPeak   = Enum.KeyCode.E
+local keySpam       = Enum.KeyCode.Q
+local keyTriggerBot = Enum.KeyCode.Y
+local waitingForKey = false
+
+getgenv().AbilityESP = false
+
+local mt = getrawmetatable(game)
+local old = mt.__index
+setreadonly(mt, false)
+mt.__index = newcclosure(function(self, key)
+    if key == "FireServer" or key == "InvokeServer" then
+        return function(instance, ...)
+            local args = {...}
+            if #args >= 4 then
+                if not remoteHooked then remoteHooked = true end
+                remote = instance
+                f_raw = old(instance, "FireServer")
+                for i = 1, 7 do c[i] = args[i] end
+            end
+            return old(self, key)(instance, ...)
+        end
+    end
+    return old(self, key)
+end)
+setreadonly(mt, true)
+
+local ScreenGui = Instance.new("ScreenGui", game.CoreGui)
+ScreenGui.Name = "BladHubGui"
+ScreenGui.ResetOnSpawn = false
+
+local notifyQueue = {}
+local notifyActive = false
+local function processQueue()
+    if notifyActive or #notifyQueue == 0 then return end
+    notifyActive = true
+    local item = table.remove(notifyQueue, 1)
+    local frame = Instance.new("Frame", ScreenGui)
+    frame.Size = UDim2.new(0,230,0,55)
+    frame.Position = UDim2.new(1,10,1,-70)
+    frame.BackgroundColor3 = Color3.fromRGB(10,0,20)
+    frame.BorderSizePixel = 0; frame.ZIndex = 10
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0,8)
+    local fstr = Instance.new("UIStroke", frame)
+    fstr.Color = Color3.fromRGB(140,0,255); fstr.Thickness = 1.5
+    local t = Instance.new("TextLabel", frame)
+    t.Size = UDim2.new(1,-12,0,22); t.Position = UDim2.new(0,10,0,5)
+    t.BackgroundTransparency = 1; t.Font = Enum.Font.GothamBold; t.TextSize = 13
+    t.TextColor3 = Color3.new(1,1,1); t.TextXAlignment = Enum.TextXAlignment.Left
+    t.Text = item.title; t.ZIndex = 11
+    local m = Instance.new("TextLabel", frame)
+    m.Size = UDim2.new(1,-12,0,18); m.Position = UDim2.new(0,10,0,28)
+    m.BackgroundTransparency = 1; m.Font = Enum.Font.Gotham; m.TextSize = 11
+    m.TextColor3 = Color3.fromRGB(180,160,210); m.TextXAlignment = Enum.TextXAlignment.Left
+    m.Text = item.msg; m.ZIndex = 11
+    TweenService:Create(frame, TweenInfo.new(0.3,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{Position = UDim2.new(1,-240,1,-70)}):Play()
+    task.delay(3, function()
+        TweenService:Create(frame, TweenInfo.new(0.3,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{Position = UDim2.new(1,10,1,-70)}):Play()
+        task.delay(0.35, function() frame:Destroy(); notifyActive = false; processQueue() end)
+    end)
+end
+local function notify(title, msg)
+    table.insert(notifyQueue, {title=title, msg=msg}); processQueue()
+end
+
+task.spawn(function()
+    while not remoteHooked do task.wait(0.1) end
+    notify("Eagle Hub", "Remote hooked!")
+end)
+
+local function createBillboardGui(p)
+    local character = p.Character
+    while not character or not character.Parent do task.wait(); character = p.Character end
+    local head = character:WaitForChild("Head")
+    local bg = Instance.new("BillboardGui")
+    bg.Name = "AbilityESP_Gui"; bg.Adornee = head
+    bg.Size = UDim2.new(0,200,0,50); bg.StudsOffset = Vector3.new(0,3,0)
+    bg.AlwaysOnTop = true; bg.Parent = head
+    local tl = Instance.new("TextLabel")
+    tl.Size = UDim2.new(1,0,1,0); tl.TextColor3 = Color3.new(1,1,1)
+    tl.TextSize = 8; tl.TextStrokeTransparency = 0
+    tl.BackgroundTransparency = 1; tl.Parent = bg
+    tl.Visible = getgenv().AbilityESP
+    billboardLabels[p] = tl
+    local humanoid = character:FindFirstChild("Humanoid")
+    if humanoid then humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end
+    local conn
+    conn = RunService.Heartbeat:Connect(function()
+        if not (character and character.Parent) then
+            conn:Disconnect(); bg:Destroy(); billboardLabels[p] = nil; return
+        end
+        tl.Visible = getgenv().AbilityESP
+        if getgenv().AbilityESP then
+            local ability = p:GetAttribute("EquippedAbility")
+            tl.Text = ability and (p.DisplayName.." ["..ability.."]") or p.DisplayName
+        end
+    end)
+end
+for _, p in pairs(Players:GetPlayers()) do
+    if p ~= LocalPlayer then
+        p.CharacterAdded:Connect(function() createBillboardGui(p) end)
+        if p.Character then task.spawn(createBillboardGui, p) end
+    end
+end
+Players.PlayerAdded:Connect(function(p)
+    p.CharacterAdded:Connect(function() createBillboardGui(p) end)
+end)
+
+local function makeDraggable(frame, handle)
+    handle = handle or frame
+    local dragging, dragInput, dragStart, startPos
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; dragStart = input.Position; startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset+delta.X, startPos.Y.Scale, startPos.Y.Offset+delta.Y)
+        end
+    end)
+end
+
+local P1=Color3.fromRGB(140,0,255); local P2=Color3.fromRGB(80,0,160)
+local P3=Color3.fromRGB(30,0,60);   local P4=Color3.fromRGB(10,0,20)
+local WHITE=Color3.new(1,1,1);      local LGRAY=Color3.fromRGB(180,160,210)
+local GREEN=Color3.fromRGB(50,220,80)
+
+local function makeFrame(parent, size, pos, visible)
+    local f = Instance.new("Frame", parent)
+    f.Size=size; f.Position=pos; f.BackgroundColor3=P4
+    f.BackgroundTransparency=0.05; f.BorderSizePixel=0; f.Visible=visible or false
+    Instance.new("UICorner",f).CornerRadius=UDim.new(0,12)
+    local s=Instance.new("UIStroke",f); s.Color=P1; s.Thickness=1.5
+    return f
+end
+
+local PFrame = makeFrame(ScreenGui, UDim2.new(0,180,0,115), UDim2.new(0.05,0,0.4,0), false)
+local PTitle = Instance.new("TextLabel", PFrame)
+PTitle.Size=UDim2.new(1,0,0,30); PTitle.Text="BALL STATS"
+PTitle.TextColor3=P1; PTitle.BackgroundTransparency=1
+PTitle.Font=Enum.Font.GothamBold; PTitle.TextSize=14
+local VLog = Instance.new("TextLabel", PFrame)
+VLog.Position=UDim2.new(0.1,0,0.45,0); VLog.Size=UDim2.new(0.8,0,0,25)
+VLog.Text="0.0"; VLog.TextColor3=WHITE; VLog.BackgroundTransparency=1
+VLog.Font=Enum.Font.GothamBold; VLog.TextSize=22; VLog.TextXAlignment=Enum.TextXAlignment.Left
+local VLabel = Instance.new("TextLabel", PFrame)
+VLabel.Position=UDim2.new(0.1,0,0.32,0); VLabel.Size=UDim2.new(0.8,0,0,12)
+VLabel.Text="Current"; VLabel.TextColor3=LGRAY; VLabel.BackgroundTransparency=1
+VLabel.Font=Enum.Font.Gotham; VLabel.TextSize=12; VLabel.TextXAlignment=Enum.TextXAlignment.Left
+local PLog = Instance.new("TextLabel", PFrame)
+PLog.Position=UDim2.new(0.1,0,0.82,0); PLog.Size=UDim2.new(0.8,0,0,18)
+PLog.Text="0.0"; PLog.TextColor3=Color3.fromRGB(0,255,130); PLog.BackgroundTransparency=1
+PLog.Font=Enum.Font.GothamBold; PLog.TextSize=16; PLog.TextXAlignment=Enum.TextXAlignment.Left
+local PLabel = Instance.new("TextLabel", PFrame)
+PLabel.Position=UDim2.new(0.1,0,0.72,0); PLabel.Size=UDim2.new(0.8,0,0,12)
+PLabel.Text="Peak"; PLabel.TextColor3=LGRAY; PLabel.BackgroundTransparency=1
+PLabel.Font=Enum.Font.Gotham; PLabel.TextSize=11; PLabel.TextXAlignment=Enum.TextXAlignment.Left
+makeDraggable(PFrame, PTitle)
+
+local SpamPanel = makeFrame(ScreenGui, UDim2.new(0,145,0,65), UDim2.new(0.5,-72,1,-80), false)
+local SpamTitle = Instance.new("TextLabel", SpamPanel)
+SpamTitle.Size=UDim2.new(1,0,0,22); SpamTitle.Text="Manual Spam"
+SpamTitle.TextColor3=P1; SpamTitle.BackgroundTransparency=1
+SpamTitle.Font=Enum.Font.GothamBold; SpamTitle.TextSize=11
+local SpamToggle = Instance.new("TextButton", SpamPanel)
+SpamToggle.Size=UDim2.new(0.85,0,0,30); SpamToggle.Position=UDim2.new(0.075,0,0,27)
+SpamToggle.Text="SPAM: OFF"; SpamToggle.BackgroundColor3=P2
+SpamToggle.TextColor3=WHITE; SpamToggle.Font=Enum.Font.GothamBold; SpamToggle.TextSize=13
+SpamToggle.BorderSizePixel=0
+Instance.new("UICorner",SpamToggle).CornerRadius=UDim.new(0,8)
+makeDraggable(SpamPanel, SpamTitle)
+SpamToggle.MouseButton1Click:Connect(function()
+    spamActive = not spamActive
+    SpamToggle.Text="SPAM: "..(spamActive and "ON" or "OFF")
+    SpamToggle.BackgroundColor3=spamActive and P1 or P2
+end)
+
+local TrigFrame = makeFrame(ScreenGui, UDim2.new(0,160,0,50), UDim2.new(0.5,-80,0,10), false)
+local TrigTitle = Instance.new("TextLabel", TrigFrame)
+TrigTitle.Size=UDim2.new(0.6,0,1,0); TrigTitle.Position=UDim2.new(0.05,0,0,0)
+TrigTitle.Text="Trigger Bot"; TrigTitle.TextColor3=P1
+TrigTitle.BackgroundTransparency=1; TrigTitle.Font=Enum.Font.GothamBold; TrigTitle.TextSize=13
+TrigTitle.TextXAlignment=Enum.TextXAlignment.Left
+local TrigStatus = Instance.new("TextLabel", TrigFrame)
+TrigStatus.Size=UDim2.new(0.35,0,1,0); TrigStatus.Position=UDim2.new(0.63,0,0,0)
+TrigStatus.Text="OFF"; TrigStatus.TextColor3=LGRAY
+TrigStatus.BackgroundTransparency=1; TrigStatus.Font=Enum.Font.GothamBold; TrigStatus.TextSize=13
+makeDraggable(TrigFrame, TrigFrame)
+
+local Frame = Instance.new("Frame", ScreenGui)
+Frame.Size=UDim2.new(0,230,0,460); Frame.Position=UDim2.new(0.5,-115,0.5,-230)
+Frame.BackgroundColor3=P4; Frame.BackgroundTransparency=0.05
+Frame.BorderSizePixel=0; Frame.ClipsDescendants=true
+Instance.new("UICorner",Frame).CornerRadius=UDim.new(0,14)
+local MS=Instance.new("UIStroke",Frame); MS.Color=P1; MS.Thickness=2
+
+local TitleBar=Instance.new("Frame",Frame)
+TitleBar.Size=UDim2.new(1,0,0,36); TitleBar.BackgroundColor3=P3; TitleBar.BorderSizePixel=0
+Instance.new("UICorner",TitleBar).CornerRadius=UDim.new(0,14)
+local TitleLbl=Instance.new("TextLabel",TitleBar)
+TitleLbl.Size=UDim2.new(0.75,0,1,0); TitleLbl.Position=UDim2.new(0.04,0,0,0)
+TitleLbl.BackgroundTransparency=1; TitleLbl.Text="Eagle Hub"
+TitleLbl.Font=Enum.Font.GothamBold; TitleLbl.TextSize=14; TitleLbl.TextColor3=P1
+TitleLbl.TextXAlignment=Enum.TextXAlignment.Left
+local MinBtn=Instance.new("TextButton",TitleBar)
+MinBtn.Size=UDim2.new(0,26,0,26); MinBtn.Position=UDim2.new(1,-32,0.5,-13)
+MinBtn.BackgroundColor3=P2; MinBtn.Text="—"; MinBtn.Font=Enum.Font.GothamBold
+MinBtn.TextSize=14; MinBtn.TextColor3=WHITE; MinBtn.BorderSizePixel=0
+Instance.new("UICorner",MinBtn).CornerRadius=UDim.new(0,6)
+makeDraggable(Frame, TitleBar)
+
+local isOpen=true
+MinBtn.MouseButton1Click:Connect(function()
+    isOpen=not isOpen
+    TweenService:Create(Frame,TweenInfo.new(0.25,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{
+        Size=isOpen and UDim2.new(0,230,0,460) or UDim2.new(0,230,0,36)
+    }):Play()
+    MinBtn.Text=isOpen and "—" or "▲"
+end)
+
+local Content=Instance.new("Frame",Frame)
+Content.Size=UDim2.new(1,0,1,-36); Content.Position=UDim2.new(0,0,0,36)
+Content.BackgroundTransparency=1
+
+local function makDiv(y)
+    local d=Instance.new("Frame",Content)
+    d.Size=UDim2.new(0.88,0,0,1); d.Position=UDim2.new(0.06,0,0,y)
+    d.BackgroundColor3=P1; d.BorderSizePixel=0
+end
+
+local function makeSectionLabel(y, txt)
+    local lbl=Instance.new("TextLabel",Content)
+    lbl.Size=UDim2.new(1,0,0,16); lbl.Position=UDim2.new(0,0,0,y)
+    lbl.BackgroundTransparency=1; lbl.Text=txt
+    lbl.Font=Enum.Font.GothamBold; lbl.TextSize=9
+    lbl.TextColor3=P1; lbl.TextXAlignment=Enum.TextXAlignment.Center
+end
+
+local function makeToggle(y, labelTxt, initState, onToggle)
+    local lbl=Instance.new("TextLabel",Content)
+    lbl.Size=UDim2.new(0.6,0,0,26); lbl.Position=UDim2.new(0.05,0,0,y)
+    lbl.BackgroundTransparency=1; lbl.Text=labelTxt
+    lbl.Font=Enum.Font.GothamBold; lbl.TextSize=11
+    lbl.TextColor3=LGRAY; lbl.TextXAlignment=Enum.TextXAlignment.Left
+    local btn=Instance.new("TextButton",Content)
+    btn.Size=UDim2.new(0,56,0,24); btn.Position=UDim2.new(1,-64,0,y+1)
+    btn.BackgroundColor3=initState and P1 or P2
+    btn.Text=initState and "ON" or "OFF"
+    btn.Font=Enum.Font.GothamBold; btn.TextSize=11
+    btn.TextColor3=WHITE; btn.BorderSizePixel=0
+    Instance.new("UICorner",btn).CornerRadius=UDim.new(0,7)
+    local state=initState
+    btn.MouseButton1Click:Connect(function()
+        state=not state
+        btn.Text=state and "ON" or "OFF"
+        btn.BackgroundColor3=state and P1 or P2
+        onToggle(state)
+    end)
+    return btn
+end
+
+local function makeKeyBtn(y, labelTxt, currentKey, onSet)
+    local lbl=Instance.new("TextLabel",Content)
+    lbl.Size=UDim2.new(0.6,0,0,22); lbl.Position=UDim2.new(0.05,0,0,y)
+    lbl.BackgroundTransparency=1; lbl.Text=labelTxt
+    lbl.Font=Enum.Font.GothamBold; lbl.TextSize=10
+    lbl.TextColor3=LGRAY; lbl.TextXAlignment=Enum.TextXAlignment.Left
+    local btn=Instance.new("TextButton",Content)
+    btn.Size=UDim2.new(0,62,0,22); btn.Position=UDim2.new(1,-68,0,y)
+    btn.BackgroundColor3=P2; btn.Text=currentKey.Name
+    btn.Font=Enum.Font.GothamBold; btn.TextSize=10
+    btn.TextColor3=WHITE; btn.BorderSizePixel=0
+    Instance.new("UICorner",btn).CornerRadius=UDim.new(0,6)
+    btn.MouseButton1Click:Connect(function()
+        if waitingForKey then return end
+        waitingForKey=true; btn.Text="..."; btn.BackgroundColor3=Color3.fromRGB(200,150,0)
+        local conn
+        conn=UserInputService.InputBegan:Connect(function(inp,gp)
+            if gp then return end
+            if inp.UserInputType==Enum.UserInputType.Keyboard then
+                waitingForKey=false; btn.Text=inp.KeyCode.Name; btn.BackgroundColor3=P1
+                onSet(inp.KeyCode); conn:Disconnect()
+                notify("Eagle Hub", labelTxt.." -> "..inp.KeyCode.Name)
+            end
+        end)
+    end)
+    return btn
+end
+
+local StatusLbl=Instance.new("TextLabel",Content)
+StatusLbl.Size=UDim2.new(1,0,0,18); StatusLbl.Position=UDim2.new(0,0,0,4)
+StatusLbl.BackgroundTransparency=1; StatusLbl.Text="Waiting for remote..."
+StatusLbl.Font=Enum.Font.Gotham; StatusLbl.TextSize=10; StatusLbl.TextColor3=LGRAY
+task.spawn(function()
+    while not remoteHooked do task.wait(0.1) end
+    StatusLbl.Text="Ready"; StatusLbl.TextColor3=GREEN
+end)
+
+makDiv(26)
+makeSectionLabel(30, "-- COMBAT --")
+
+makeToggle(50, "Auto Parry", false, function(v)
+    AutoParry=v; parried_balls={}
+    notify("Eagle Hub","Auto Parry: "..(v and "ON" or "OFF"))
+end)
+makDiv(80)
+
+makeToggle(86, "Trigger Bot", false, function(v)
+    TriggerBot=v; TrigFrame.Visible=v
+    TrigStatus.Text=v and "ON" or "OFF"
+    TrigStatus.TextColor3=v and GREEN or LGRAY
+    if not v then triggerSpamActive=false end
+    notify("Eagle Hub","Trigger Bot: "..(v and "ON" or "OFF"))
+end)
+makDiv(116)
+
+makeSectionLabel(120, "-- VISUALS --")
+
+makeToggle(140, "Ball Stats", false, function(v)
+    ShowPeak=v; PFrame.Visible=v
+end)
+makDiv(170)
+
+makeToggle(176, "Ability ESP", false, function(v)
+    getgenv().AbilityESP=v
+    for _,label in pairs(billboardLabels) do if label then label.Visible=v end end
+    notify("Eagle Hub","Ability ESP: "..(v and "ON" or "OFF"))
+end)
+makDiv(206)
+
+makeSectionLabel(210, "-- SPAM --")
+
+makeToggle(230, "Manual Spam Panel", false, function(v)
+    ManualSpam=v; SpamPanel.Visible=v
+    if not v then spamActive=false end
+end)
+makDiv(260)
+
+makeSectionLabel(264, "-- KEYBINDS --")
+makeKeyBtn(284, "Auto Parry", keyAutoParry, function(k) keyAutoParry=k end)
+makeKeyBtn(310, "Ball Stats", keyShowPeak, function(k) keyShowPeak=k end)
+makeKeyBtn(336, "Spam Toggle", keySpam, function(k) keySpam=k end)
+makeKeyBtn(362, "Trigger Bot", keyTriggerBot, function(k) keyTriggerBot=k end)
+
+makDiv(390)
+local VerLbl=Instance.new("TextLabel",Content)
+VerLbl.Size=UDim2.new(1,0,0,14); VerLbl.Position=UDim2.new(0,0,0,394)
+VerLbl.BackgroundTransparency=1; VerLbl.Text="Eagle Hub v2.0"
+VerLbl.Font=Enum.Font.Gotham; VerLbl.TextSize=9; VerLbl.TextColor3=LGRAY
+
+UserInputService.InputBegan:Connect(function(input,gp)
+    if gp or waitingForKey then return end
+    if input.KeyCode==keyAutoParry then
+        AutoParry=not AutoParry; parried_balls={}
+        notify("Eagle Hub","Auto Parry: "..(AutoParry and "ON" or "OFF"))
+    elseif input.KeyCode==keyShowPeak then
+        ShowPeak=not ShowPeak; PFrame.Visible=ShowPeak
+    elseif input.KeyCode==keySpam then
+        if ManualSpam then
+            spamActive=not spamActive
+            SpamToggle.Text="SPAM: "..(spamActive and "ON" or "OFF")
+            SpamToggle.BackgroundColor3=spamActive and P1 or P2
+        end
+    elseif input.KeyCode==keyTriggerBot then
+        TriggerBot=not TriggerBot; TrigFrame.Visible=TriggerBot
+        TrigStatus.Text=TriggerBot and "ON" or "OFF"
+        TrigStatus.TextColor3=TriggerBot and GREEN or LGRAY
+        if not TriggerBot then triggerSpamActive=false end
+        notify("Eagle Hub","Trigger Bot: "..(TriggerBot and "ON" or "OFF"))
+    elseif input.KeyCode==Enum.KeyCode.X then
+        getgenv().AbilityESP=not getgenv().AbilityESP
+        for _,label in pairs(billboardLabels) do if label then label.Visible=getgenv().AbilityESP end end
+        notify("Ability ESP",getgenv().AbilityESP and "Enabled" or "Disabled")
+    end
+end)
+
+notify("Eagle Hub","Block the ball to hook remote!")
+
+local function fireParry()
+    if not (remote and f_raw) then return end
+    local cam=workspace.CurrentCamera
+    local char=LocalPlayer.Character
+    local camCF=cam.CFrame
+    local viewportSize=cam.ViewportSize
+    local mousePos={viewportSize.X/2, viewportSize.Y/2}
+    local events={}
+    if workspace:FindFirstChild("Alive") then
+        for _,v in ipairs(workspace.Alive:GetChildren()) do
+            if v~=char and v.PrimaryPart then
+                local screenPos,isOnScreen=cam:WorldToScreenPoint(v.PrimaryPart.Position)
+                if isOnScreen then events[tostring(v)]=screenPos end
+            end
+        end
+    end
+    c[3]=camCF.LookVector; c[4]=camCF; c[5]=events; c[6]=mousePos
+    pcall(function() f_raw(remote,unpack(c)) end)
+end
+
+RunService.Heartbeat:Connect(function()
+    local ballContainer=workspace:FindFirstChild("Balls")
+    local ball=ballContainer and ballContainer:GetChildren()[1]
+    local char=LocalPlayer.Character
+    local hrp=char and char:FindFirstChild("HumanoidRootPart")
+    local cam=workspace.CurrentCamera
+
+    if ball and ball:IsA("BasePart") and hrp then
+        local vel=ball.Velocity.Magnitude
+        if ShowPeak then
+            VLog.Text=string.format("%.1f",vel)
+            if vel>peakVel then peakVel=vel; PLog.Text=string.format("%.1f",peakVel) end
+        end
+
+        if AutoParry and remote and f_raw then
+            local bID=ball:GetDebugId()
+            if not parried_balls[bID] then
+                local target=ball:GetAttribute("target") or ball:GetAttribute("Target")
+                    or ball:GetAttribute("targetPlayer") or ball:GetAttribute("TargetPlayer")
+                local isMyBall=(target==LocalPlayer.Name)
+                    or (target==LocalPlayer.UserId)
+                    or (target==tostring(LocalPlayer.UserId))
+                if isMyBall then
+                    local Zoomies=ball:FindFirstChild("zoomies")
+                    local shouldParry=false
+                    if Zoomies then
+                        local Velocity=Zoomies.VectorVelocity
+                        local Direction=(hrp.Position-ball.Position).Unit
+                        local Dot=Direction:Dot(Velocity.Unit)
+                        local Ping=(StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() or 100)/1000
+                        if Dot>=(0.5-Ping) then
+                            local dist=(hrp.Position-ball.Position).Magnitude
+                            local threshold=(Velocity.Magnitude/3.25)+(Ping*10)
+                            if dist<=threshold or dist<=10 then shouldParry=true end
+                        end
+                    else
+                        local dist=(hrp.Position-ball.Position).Magnitude
+                        if dist<=15 then shouldParry=true end
+                    end
+                    if shouldParry then
+                        fireParry()
+                        parried_balls[bID]=true
+                        ball:GetAttributeChangedSignal("target"):Once(function()
+                            parried_balls[bID]=nil
+                        end)
+                    end
+                end
+            end
+        end
+
+        if TriggerBot then
+            local dist=(hrp.Position-ball.Position).Magnitude
+            local vel2=ball.Velocity.Magnitude
+            local isComing=vel2>1 and ball.Velocity.Unit:Dot((hrp.Position-ball.Position).Unit)>0.3
+            if isComing and dist<=35 then
+                if not triggerSpamActive then
+                    triggerSpamActive=true
+                    TrigStatus.Text="FIRING"
+                    TrigStatus.TextColor3=Color3.fromRGB(255,80,80)
+                end
+            else
+                if triggerSpamActive then
+                    triggerSpamActive=false
+                    TrigStatus.Text="ON"
+                    TrigStatus.TextColor3=GREEN
+                end
+            end
+        end
+    else
+        if ShowPeak then VLog.Text="0.0" end
+        if TriggerBot and triggerSpamActive then
+            triggerSpamActive=false
+            TrigStatus.Text="ON"; TrigStatus.TextColor3=GREEN
+        end
+    end
+
+    if TriggerBot and triggerSpamActive and remote and f_raw then
+        local now=tick()
+        if now-lastTrigSpamTime>=spamInterval then
+            lastTrigSpamTime=now; fireParry()
+        end
+    end
+
+    if ManualSpam and spamActive and remote and f_raw then
+        local now=tick()
+        if now-lastSpamTime>=spamInterval then
+            lastSpamTime=now; fireParry()
+        end
+    end
+end)
